@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>不等式サバイバル</title>
+<style>
+:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{height:100%;margin:0;background:#fff;color:#222;font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+#app{height:100%;display:flex;flex-direction:column}
+#hud{padding:6px 10px 2px;border-bottom:1px solid #eee;background:#fff}
+.r1{display:flex;justify-content:space-between;align-items:center;font-size:14px}
+#tm{font-weight:600;font-variant-numeric:tabular-nums}
+#skip{font-size:14px;padding:6px 14px;border:1px solid #bbb;border-radius:8px;background:#fafafa;color:#222}
+#iq{height:52px;display:flex;flex-direction:column;justify-content:center;align-items:center;font-size:19px;line-height:25px;font-weight:600}
+#co{text-align:center;font-size:12px;color:#777;font-variant-numeric:tabular-nums;padding-bottom:3px}
+#wrap{flex:1;position:relative;min-height:0}
+#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#flash{position:fixed;inset:0;pointer-events:none;background:rgba(255,50,50,.13);display:none;animation:bl .3s steps(1) infinite;z-index:3}
+@keyframes bl{50%{opacity:0}}
+#scr{position:fixed;inset:0;background:#fff;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;z-index:5;padding:20px;box-sizing:border-box}
+#scr.go{background:rgba(255,255,255,.12)}
+#scr button{font-size:16px;padding:10px 22px;border:1px solid #bbb;border-radius:10px;background:#fafafa;color:#222}
+#scr button.big{background:#2f6bff;color:#fff;border-color:#2f6bff;font-size:22px;padding:12px 48px;font-weight:700}
+#scr button.on{background:#ffe3e3;border-color:#e0453a;font-weight:700}
+h1{margin:0;font-size:36px;line-height:1.2}h2{margin:0}
+.seg{display:flex;gap:6px}.seg button{padding:8px 12px!important;font-size:14px!important}
+.rec{font-size:13px;color:#555;line-height:1.7}
+.num{font-size:80px;font-weight:800;color:#2f6bff}
+.gov{font-size:44px;font-weight:800;color:#e0453a}
+.row{display:flex;justify-content:space-between;width:240px;font-size:17px}.row b{font-size:20px}
+.nr{color:#e0453a;font-weight:800;font-size:22px}
+ol{text-align:left;font-size:14px;line-height:1.6;padding-left:22px;margin:0;max-width:330px}
+#rot{position:fixed;inset:0;background:#fff;z-index:20;display:none;align-items:center;justify-content:center;font-size:20px;text-align:center}
+@media (orientation:landscape){#rot{display:flex}}
+</style></head><body>
+<div id="app">
+ <div id="hud"><div class="r1"><span id="qn">第1問</span><span id="tm">残り時間：10.0秒</span><button id="skip">SKIP</button></div><div id="iq"></div><div id="co">X: +0.0 / Y: +0.0</div></div>
+ <div id="wrap"><canvas id="cv"></canvas></div>
+</div>
+<div id="flash"></div><div id="scr"></div><div id="rot">縦画面に戻してください</div>
+<script>
+/* ===== 調整用の設定値（ここだけ編集すれば調整できます。★は仮置き） ===== */
+const CFG={
+ viewUnitsX:12,          // 横に映す座標数
+ vmax:4,                 // 最大移動速度(座標/秒) 確定
+ dragFullPx:90,          // ★この距離(px)引っ張ると最大速度
+ deadPx:6,               // ★ドラッグの不感帯(px)
+ tlStart:10, tlEnd:3, tlEndQ:100, // 1問目10秒→100問目3秒
+ tlCurve:2, tlStep:0.5,  // ★短縮カーブ(大きいほど序盤で急に短縮)・刻み秒
+ rangeStages:[[10,3],[30,6],[Infinity,10]],     // [~問目, 係数の範囲±]
+ pairRate:[[10,.05],[30,.2],[Infinity,.4]],     // 2問同時出題率
+ catWeights:[1,1,1],     // 一次・二次・円の出題割合
+ distFrac:[.15,.9],      // ★到達距離/(最大速度×制限時間) の序盤→終盤
+ distMinRatio:.2,        // ★最短距離の下限(上限に対する比)。大きいほど必ず動く距離が長くなる
+ stayRate:.25,           // ★下限を外して、現在位置がすでに安全地帯でもよくする問題の割合（0〜1）
+ narrow:[.1,.6],         // ★狭い領域の出現率 序盤→終盤
+ reverseRate:.15,        // 「逆」の形（円の外側 ≥ r²、放物線の下側 y ≤ …）を出す確率
+ pairMinArea:3, pairMaxRatio:.85, // 2問同時: 共通部分の最小面積(座標²)・各式が相手の領域をどれだけ削る必要があるか
+ revealMs:600, revealAlpha:.3, easyAlpha:[0,.45], // 安全領域の濃さ(ゲームオーバー時の正解表示 / EASYの徐々に濃くなる幅)
+ warnSec:3, tickInt:.5, cdMs:800
+};
+/* ===== ユーティリティ ===== */
+const $=id=>document.getElementById(id);
+const lerp=(a,b,t)=>a+(b-a)*t,ri=(a,b)=>a+Math.floor(Math.random()*(b-a+1)),sg=()=>Math.random()<.5?-1:1;
+const stage=(t,n)=>t.find(s=>n<=s[0])[1];
+const G={rc:[0,0],px:0,py:0,n:1,cleared:0,state:'title',diff:0,best:[0,0,0],vx:0,vy:0,P:null,last:'',tLeft:0,T:10,tickAcc:0,t0:0,time:0,ok:false};
+function ld(){try{const s=JSON.parse(localStorage.getItem('ineqSurvive')||'{}');if(s.best)G.best=s.best;if(s.diff!=null)G.diff=s.diff}catch(e){}}
+function sv(){try{localStorage.setItem('ineqSurvive',JSON.stringify({best:G.best,diff:G.diff}))}catch(e){}}
+/* ===== 効果音(Web Audio合成) ===== */
+let AC;function au(){if(!AC){try{AC=new(window.AudioContext||window.webkitAudioContext)()}catch(e){}}if(AC&&AC.state=='suspended')AC.resume();return AC}
+function beep(f,d,ty,v,t0,f2){const a=au();if(!a)return;const o=a.createOscillator(),g=a.createGain(),t=a.currentTime+(t0||0);o.type=ty||'sine';o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+d);g.gain.setValueAtTime(v||.15,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(a.destination);o.start(t);o.stop(t+d)}
+const SFX={tick:()=>beep(1600,.04,'square',.06),ping:()=>{beep(880,.25,'sine',.2);beep(1320,.45,'sine',.2,.15)},over:()=>beep(400,.9,'sawtooth',.15,0,70),click:()=>beep(700,.05,'triangle',.15)};
+/* ===== 不等式 ===== */
+const E=1e-9;
+function sat1(q,x,y){let v;if(q.t==0)v=y-(q.a*x+q.b);else if(q.t==1)v=y-(q.a*x*x+q.b*x+q.c);else v=(x-q.a)**2+(y-q.b)**2-q.r*q.r;return q.ge?v>=-E:v<=E}
+const sat=(P,x,y)=>P.every(q=>sat1(q,x,y)); // 2問同時は「両方」を満たす場所のみ安全
+function term(c,s,first){if(c==0)return'';const ab=Math.abs(c),co=(ab==1&&s)?'':ab,b=co+s;return first?(c<0?'-':'')+b:` ${c<0?'-':'+'} ${b}`}
+function poly(arr){let o='';for(const [c,s] of arr){const t=term(c,s,o=='');if(t)o+=t}return o||'0'}
+const cp=(v,s)=>v==0?s+'²':`(${s} ${v>0?'-':'+'} ${Math.abs(v)})²`;
+function str(q){const op=q.ge?'≥':'≤';if(q.t==0)return`y ${op} ${poly([[q.a,'x'],[q.b,'']])}`;if(q.t==1)return`y ${op} ${poly([[q.a,'x²'],[q.b,'x'],[q.c,'']])}`;return`${cp(q.a,'x')} + ${cp(q.b,'y')} ${op} ${q.r}²`}
+function timeLimit(n){const p=Math.min(1,(n-1)/(CFG.tlEndQ-1));const t=CFG.tlEnd+(CFG.tlStart-CFG.tlEnd)*(1-p)**CFG.tlCurve;return Math.max(CFG.tlEnd,Math.round(t/CFG.tlStep)*CFG.tlStep)}
+const cl=(v,a,b)=>Math.min(b,Math.max(a,v));
+function gen1(t,R,p,rev,pl){const ge=t==2?!!rev:t==1?!rev:Math.random()<.5,nar=Math.random()<lerp(CFG.narrow[0],CFG.narrow[1],p);
+ if(t==0){let a=ri(-R,R);if(a==0&&Math.random()<.6)a=ri(1,R)*sg();return{t:0,a,b:ri(-R,R),ge}}
+ if(t==1){const m=nar?Math.ceil(R/2):1,a=ri(m,R)*sg(),b=ri(-R,R);let c=ri(-R,R);
+  if(rev&&pl){const lo=Math.ceil(pl.dmin);c=cl(Math.round(pl.y-(a*pl.x*pl.x+b*pl.x)+ri(lo,Math.max(lo,Math.floor(pl.dmax)))),-R,R)} // 放物線の下側: プレイヤーが領域内に入るよう定数項を調整
+  return{t:1,a,b,c,ge}}
+ if(rev&&pl){ // 円の外側: プレイヤーが円の内側にいて、境界までの距離が到達可能な範囲に収まるよう中心と半径を決める
+  const a=cl(Math.round(pl.x+ri(-1,1)),-R,R),b=cl(Math.round(pl.y+ri(-1,1)),-R,R),dd=Math.hypot(pl.x-a,pl.y-b),lo=Math.ceil(dd+pl.dmin),hi=Math.floor(dd+pl.dmax);
+  return{t:2,a,b,r:cl(ri(lo,Math.max(lo,hi)),1,Math.max(2,R)),ge:true}}
+ return{t:2,a:ri(-R,R),b:ri(-R,R),r:nar?1:ri(1,Math.max(2,R)),ge}}
+function dist(P,px,py,maxR){if(sat(P,px,py))return 0;for(let r=.1;r<=maxR;r+=.15)for(let i=0;i<40;i++){const a=i/40*6.2832;if(sat(P,px+r*Math.cos(a),py+r*Math.sin(a)))return r}return Infinity}
+function connected(P){ // 2問同時の出題チェック: 共通部分が1つにつながり、十分な広さがあり、両方の式が効いているか(近似)
+ const h=32,st=.25,n=Math.round(2*h/st),g=new Uint8Array(n*n);let tot=0;
+ let ca=0,cb=0;
+ for(let j=0;j<n;j++)for(let i=0;i<n;i++){const x=-h+(i+.5)*st,y=-h+(j+.5)*st,a=sat1(P[0],x,y),b=sat1(P[1],x,y);if(a)ca++;if(b)cb++;if(a&&b){g[j*n+i]=1;tot++}}
+ // 共通部分が小さすぎる／片方の式が実質ムダ(もう片方の領域をほぼ削らない)なら不可
+ if(tot*st*st<CFG.pairMinArea||tot>CFG.pairMaxRatio*ca||tot>CFG.pairMaxRatio*cb)return false;
+ const qd=new Int32Array(tot);let hd=0,tl=0,cnt=0;const s0=g.indexOf(1);qd[tl++]=s0;g[s0]=2;
+ while(hd<tl){const c=qd[hd++],i=c%n,j=(c/n)|0;cnt++;
+  if(i>0&&g[c-1]==1){g[c-1]=2;qd[tl++]=c-1}if(i<n-1&&g[c+1]==1){g[c+1]=2;qd[tl++]=c+1}
+  if(j>0&&g[c-n]==1){g[c-n]=2;qd[tl++]=c-n}if(j<n-1&&g[c+n]==1){g[c+n]=2;qd[tl++]=c+n}}
+ return cnt==tot}
+function pickType(){const w=CFG.catWeights;let r=Math.random()*(w[0]+w[1]+w[2]);return r<w[0]?0:r<w[0]+w[1]?1:2}
+function newProblem(){
+ const n=G.n,p=Math.min(1,(n-1)/(CFG.tlEndQ-1)),R=stage(CFG.rangeStages,n),T=timeLimit(n);
+ const dmax=CFG.vmax*T*lerp(CFG.distFrac[0],CFG.distFrac[1],p),dmin=dmax*CFG.distMinRatio;
+ let P=null;const stay=Math.random()<CFG.stayRate,useRev=Math.random()<CFG.reverseRate,revT=G.rc[0]<=G.rc[1]?2:1, // 円の外側と放物線の下側が同じ回数になるよう、少ない方を狙う
+  pl={x:G.px,y:G.py,dmin,dmax};
+ for(let k=0;k<300&&!P;k++){
+  const rv=useRev&&k<200; // 逆の形を狙う問題は200回試して無理なら通常の形に切り替える
+  let c;if(Math.random()<stage(CFG.pairRate,n)){const cb=[[0,1],[1,2],[2,0]][ri(0,2)];c=cb.map(t=>gen1(t,R,p,rv,pl))}else c=[gen1(rv?revT:pickType(),R,p,rv,pl)];
+  if(c.map(str).join('|')==G.last)continue;
+  const d=dist(c,G.px,G.py,dmax+.2);
+  if(d<=dmax&&d>=(stay?0:dmin)&&(c.length<2||connected(c)))P=c}
+ if(!P){const a=Math.random()*6.28;P=[{t:2,a:Math.round(G.px+Math.cos(a)*dmax*.7),b:Math.round(G.py+Math.sin(a)*dmax*.7),r:1,ge:false}]}
+for(const q of P){if(q.t==2&&q.ge)G.rc[0]++;if(q.t==1&&!q.ge)G.rc[1]++}
+ G.P=P;G.last=P.map(str).join('|');G.T=G.tLeft=T;G.tickAcc=0;
+ $('iq').innerHTML=P.map((q,i)=>(i?'<span style="font-size:12px;color:#888">かつ </span>':'')+'<span>'+str(q)+'</span>').join('').replace(/<\/span><span style="font-size:12px/g,'</span><div style="font-size:12px').replace(/または <\/span><span>/g,'かつ </div><span>');
+ $('iq').innerHTML=P.map((q,i)=>`<div>${i?'<span style="font-size:12px;color:#888">かつ </span>':''}${str(q)}</div>`).join('');
+ $('qn').textContent='第'+n+'問'}
+/* ===== 進行 ===== */
+function clearQ(){SFX.ping();G.rv={P:G.P,t:performance.now()};G.cleared++;G.n++;newProblem()}
+function judge(){if(sat(G.P,G.px,G.py))clearQ();else gameOver()}
+function skip(){if(G.state!='play')return;if(sat(G.P,G.px,G.py))clearQ();else gameOver()}
+$('skip').addEventListener('click',skip);
+function gameOver(){G.state='over';G.time=(performance.now()-G.t0)/1000;G.vx=G.vy=0;G.rv=null;G.ok=false;$('flash').style.display='none';SFX.over();show('go','<div class="gov">GAME OVER</div><div style="color:#777;font-size:13px">タップでリザルトへ</div>');setTimeout(()=>G.ok=true,500)}
+function start(){au();Object.assign(G,{rc:[0,0],rv:null,n:1,cleared:0,px:0,py:0,P:null,last:'',vx:0,vy:0});$('iq').innerHTML='';$('qn').textContent='第1問';countdown()}
+function countdown(){G.state='count';const seq=['3','2','1','START!'];let i=0;(function step(){if(i>=seq.length){hide();G.state='play';G.t0=performance.now();newProblem();return}show('',`<div class="num">${seq[i]}</div>`);i++;setTimeout(step,CFG.cdMs)})()}
+/* ===== 画面 ===== */
+const scr=$('scr');
+function show(c,h){scr.className=c;scr.innerHTML=h;scr.style.display='flex'}
+function hide(){scr.style.display='none'}
+const fm=v=>v?v.toFixed(1)+'秒':'--';
+function title(){G.state='title';G.px=G.py=0;G.P=null;$('flash').style.display='none';$('iq').innerHTML='';
+ show('',`<h1>不等式<br>サバイバル</h1>
+ <svg width="200" height="110" viewBox="0 0 200 110"><line x1="0" y1="55" x2="200" y2="55" stroke="#ddd"/><line x1="100" y1="0" x2="100" y2="110" stroke="#ddd"/><circle cx="125" cy="55" r="38" fill="rgba(255,90,90,.25)" stroke="#e0453a" stroke-width="2"/><circle cx="62" cy="68" r="8" fill="#2f6bff" stroke="#fff" stroke-width="3"/></svg>
+ <div class="seg">${['EASY','NORMAL','HARD'].map((d,i)=>`<button data-d="${i}" class="${i==G.diff?'on':''}">${d}</button>`).join('')}</div>
+ <button class="big" id="st">START</button>
+ <div class="rec">記録（最高生存時間）<br>EASY ${fm(G.best[0])} ／ NORMAL ${fm(G.best[1])} ／ HARD ${fm(G.best[2])}</div>
+ <button id="ru">ルール説明</button>`)}
+function rules(){show('',`<h2>ルール説明</h2><ol><li>画面上部に表示された不等式を確認する。</li><li>不等式を満たす領域が安全地帯。</li><li>青い点をドラッグして移動する。</li><li>制限時間終了時に安全地帯にいればクリア。</li><li>時間切れまでに安全地帯に入れなければゲームオーバー。</li><li>SKIPボタンは安全地帯に入った後なら次の問題へ進める。</li><li>2問同時出題では、両方の条件を同時に満たす場所だけが安全地帯。</li></ol><button id="bk">戻る</button>`)}
+function result(){G.state='result';const t=G.time,nw=t>G.best[G.diff];if(nw){G.best[G.diff]=t;sv()}
+ show('',`<h2>RESULT</h2><div class="row">生存時間<b>${t.toFixed(1)}秒</b></div><div class="row">クリア問題数<b>${G.cleared}問</b></div><div class="row">最高記録<b>${G.best[G.diff].toFixed(1)}秒</b></div>${nw?'<div class="nr">NEW RECORD!</div>':''}<button class="big" id="rt">リトライ</button><button id="tt">タイトルへ戻る</button>`)}
+scr.addEventListener('click',e=>{
+ if(G.state=='over'){if(G.ok)result();return}
+ const b=e.target.closest('button');if(!b)return;SFX.click();
+ if(b.dataset.d!=null){G.diff=+b.dataset.d;sv();title()}
+ else if(b.id=='st'||b.id=='rt')start();
+ else if(b.id=='ru')rules();else if(b.id=='bk'||b.id=='tt')title()});
+/* ===== 入力 ===== */
+const cv=$('cv'),ctx=cv.getContext('2d'),oc=document.createElement('canvas'),octx=oc.getContext('2d');
+let W=300,H=500,dpr=1,S=25,drag=null;
+function rs(){const r=cv.parentNode.getBoundingClientRect();dpr=Math.min(window.devicePixelRatio||1,2);W=r.width;H=r.height;cv.width=W*dpr;cv.height=H*dpr;S=W/CFG.viewUnitsX}
+addEventListener('resize',rs);
+function pt(e){const r=cv.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]}
+function upd(e){if(!drag)return;const[x,y]=pt(e);drag.x=x;drag.y=y;const dx=x-drag.sx,dy=y-drag.sy,l=Math.hypot(dx,dy);
+ if(l<CFG.deadPx||G.state!='play'){G.vx=G.vy=0;return}const sp=CFG.vmax*Math.min(1,l/CFG.dragFullPx);G.vx=dx/l*sp;G.vy=-dy/l*sp}
+cv.addEventListener('pointerdown',e=>{au();const[x,y]=pt(e);drag={id:e.pointerId,sx:x,sy:y,x,y};try{cv.setPointerCapture(e.pointerId)}catch(_){}upd(e)});
+cv.addEventListener('pointermove',e=>{if(drag&&e.pointerId==drag.id)upd(e)});
+const up=e=>{if(drag&&e.pointerId==drag.id){drag=null;G.vx=G.vy=0}};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+/* ===== 描画 ===== */
+function draw(){
+ const cx=W/2,cy=H/2,px=G.px,py=G.py,X=x=>cx+(x-px)*S,Y=y=>cy-(y-py)*S;
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);
+ const over=G.state=='over',play=G.P&&(G.state=='play'||over),showFill=play&&(over||G.diff==0),showLine=play&&(over||G.diff<2);
+ const fillReg=(P,al)=>{ // 安全領域の塗り（見た目用。判定は数式で別に行う）
+  const k=4,w=Math.ceil(W/k),h=Math.ceil(H/k);if(oc.width!=w||oc.height!=h){oc.width=w;oc.height=h}
+  const id=octx.createImageData(w,h),d=id.data;
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++){const x=px+((i+.5)*k-cx)/S,y=py-((j+.5)*k-cy)/S;if(sat(P,x,y)){const o=(j*w+i)*4;d[o]=255;d[o+1]=80;d[o+2]=80;d[o+3]=al*255}}
+  octx.putImageData(id,0,0);ctx.imageSmoothingEnabled=false;ctx.drawImage(oc,0,0,w*k,h*k)};
+ const lineReg=(P,a)=>{ctx.globalAlpha=a;ctx.strokeStyle='rgb(225,60,60)';ctx.lineWidth=2;
+  for(const q of P){ctx.beginPath();
+   if(q.t==2)ctx.arc(X(q.a),Y(q.b),q.r*S,0,6.2832);
+   else for(let s=-4;s<=W+4;s+=4){const x=px+(s-cx)/S,y=q.t==0?q.a*x+q.b:q.a*x*x+q.b*x+q.c;s==-4?ctx.moveTo(s,Y(y)):ctx.lineTo(s,Y(y))}
+   ctx.stroke()}ctx.globalAlpha=1};
+ let rf=0;if(G.rv){rf=1-(performance.now()-G.rv.t)/CFG.revealMs;if(rf<=0)G.rv=null}
+ if(showFill)fillReg(G.P,over?CFG.revealAlpha:lerp(CFG.easyAlpha[0],CFG.easyAlpha[1],Math.min(1,Math.max(0,1-G.tLeft/G.T))));
+ if(rf>0)fillReg(G.rv.P,CFG.revealAlpha*rf); // 正解した直前の問題の安全領域を一瞬表示
+ const x0=px-cx/S,x1=px+(W-cx)/S,y0=py-(H-cy)/S,y1=py+cy/S;
+ ctx.lineWidth=1;ctx.strokeStyle='#ebebeb';ctx.beginPath();
+ for(let i=Math.ceil(x0);i<=x1;i++){ctx.moveTo(X(i),0);ctx.lineTo(X(i),H)}
+ for(let j=Math.ceil(y0);j<=y1;j++){ctx.moveTo(0,Y(j));ctx.lineTo(W,Y(j))}ctx.stroke();
+ ctx.strokeStyle='#bbb';ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(X(0),0);ctx.lineTo(X(0),H);ctx.moveTo(0,Y(0));ctx.lineTo(W,Y(0));ctx.stroke();
+ ctx.fillStyle='#aaa';ctx.font='9px sans-serif';ctx.textAlign='center';
+ const ay=Math.min(H-3,Math.max(11,Y(0)+11)),ax=Math.min(W-8,Math.max(8,X(0)-8));
+ for(let i=Math.ceil(x0);i<=x1;i++)if(i)ctx.fillText(i,X(i),ay);
+ for(let j=Math.ceil(y0);j<=y1;j++)if(j)ctx.fillText(j,ax,Y(j)+3);
+ if(showLine)lineReg(G.P,1);
+ if(rf>0)lineReg(G.rv.P,rf);
+ if(drag&&G.state=='play'){ctx.strokeStyle='rgba(47,107,255,.35)';ctx.lineWidth=2;ctx.beginPath();ctx.arc(drag.sx,drag.sy,CFG.dragFullPx,0,6.2832);ctx.stroke();
+  ctx.fillStyle='rgba(47,107,255,.35)';ctx.beginPath();ctx.arc(drag.x,drag.y,9,0,6.2832);ctx.fill()}
+ ctx.beginPath();ctx.arc(cx,cy,9,0,6.2832);ctx.fillStyle='#2f6bff';ctx.fill();ctx.lineWidth=3;ctx.strokeStyle='#fff';ctx.stroke()}
+const sgn=v=>{const r=Math.round(v*10)/10;return(r<0?'-':'+')+Math.abs(r).toFixed(1)};
+let lt=performance.now();
+function loop(now){const dt=Math.min(.05,(now-lt)/1000);lt=now;
+ if(G.state=='play'){G.px+=G.vx*dt;G.py+=G.vy*dt;G.tLeft-=dt;G.tickAcc+=dt;
+  while(G.tickAcc>=CFG.tickInt){SFX.tick();G.tickAcc-=CFG.tickInt}
+  $('flash').style.display=G.tLeft<=CFG.warnSec?'block':'none';
+  if(G.tLeft<=0){G.tLeft=0;judge()}}
+ $('tm').textContent='残り時間：'+Math.max(0,G.tLeft).toFixed(1)+'秒';
+ $('co').textContent='X: '+sgn(G.px)+' / Y: '+sgn(G.py);
+ draw();requestAnimationFrame(loop)}
+ld();rs();title();requestAnimationFrame(loop);
+</script></body></html>
